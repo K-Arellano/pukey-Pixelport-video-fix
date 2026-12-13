@@ -280,9 +280,11 @@ static void set_mft_dims(void *mft, UINT32 w, UINT32 h)
     {
         if (mft_dims[i].key == mft)
         {
-            /* Keep smaller height only when width stayed the same (1080 -> 1088 rounding).
-             * If width changed (e.g. 1920x1080 -> 2560x1440), reset display height. */
-            if (mft_dims[i].w == w && mft_dims[i].disp_h && mft_dims[i].disp_h < h)
+            /* Keep smaller height only for H.264 16-pixel macroblock rounding
+             * (e.g. 1080 -> 1088) when width stayed the same. Reset display
+             * height if width changed or height grew by >= 16 pixels. */
+            if (mft_dims[i].w == w && mft_dims[i].disp_h
+                && mft_dims[i].disp_h < h && (h - mft_dims[i].disp_h) < 16)
                 dh = mft_dims[i].disp_h;
             mft_dims[i].w = w;
             mft_dims[i].h = h;
