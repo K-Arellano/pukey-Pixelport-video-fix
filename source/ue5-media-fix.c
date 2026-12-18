@@ -249,125 +249,12 @@ typedef struct
 
 static HRESULT (WINAPI *pMFCreateSample)(void **);
 static HRESULT (WINAPI *pMFCreate2DMediaBuffer)(DWORD, DWORD, DWORD, BOOL, void **);
-static UINT32 frame_w, frame_h;
-/* The height the picture actually is, as opposed to the height H.264 codes it
- * at. SetOutputType is called twice here: first with 1920x1080, the real frame,
- * then with 1920x1088, which is 1080 rounded up to the multiple of 16 the codec
- * works in. The buffer is laid out for the coded height, and telling a consumer
- * that a contiguous copy is 1088 rows long when its destination holds 1080 is
- * 23040 bytes past the end. The first height seen is the honest one. */
-static UINT32 display_h;
-
-/* Per-decoder and per-buffer dimension tracking so switching between videos of
- * different resolutions (e.g. 1920x1088 and 2560x1440) never causes an in-flight
- * buffer to be read with the wrong pitch/size and crash in memcpy. */
 static volatile LONG dim_lock;
 static void dim_acquire(void) { while (InterlockedCompareExchange(&dim_lock, 1, 0) != 0) SwitchToThread(); }
 static void dim_release(void) { InterlockedExchange(&dim_lock, 0); }
 
-#define MAX_MFT_DIMS 64
-#define MAX_BUF_DIMS 256
-static struct { void *key; UINT32 w, h, disp_h; } mft_dims[MAX_MFT_DIMS];
-static UINT32 mft_dims_next;
-static struct { void *key; UINT32 w, h, disp_h; } buf_dims[MAX_BUF_DIMS];
-static UINT32 buf_dims_next;
+#include "frame-dimensions.h"
 
-static void set_mft_dims(void *mft, UINT32 w, UINT32 h)
-{
-    UINT32 i, dh = h;
-    dim_acquire();
-    for (i = 0; i < MAX_MFT_DIMS; i++)
-    {
-        if (mft_dims[i].key == mft)
-        {
-            /* Keep smaller height only for H.264 16-pixel macroblock rounding
-             * (e.g. 1080 -> 1088) when width stayed the same. Reset display
-             * height if width changed or height grew by >= 16 pixels. */
-            if (mft_dims[i].w == w && mft_dims[i].disp_h
-                && mft_dims[i].disp_h < h && (h - mft_dims[i].disp_h) < 16)
-                dh = mft_dims[i].disp_h;
-            mft_dims[i].w = w;
-            mft_dims[i].h = h;
-            mft_dims[i].disp_h = dh;
-            frame_w = w; frame_h = h; display_h = dh;
-            dim_release();
-            return;
-        }
-    }
-    i = mft_dims_next++ % MAX_MFT_DIMS;
-    mft_dims[i].key = mft;
-    mft_dims[i].w = w;
-    mft_dims[i].h = h;
-    mft_dims[i].disp_h = dh;
-    frame_w = w; frame_h = h; display_h = dh;
-    dim_release();
-}
-
-static void get_mft_dims(void *mft, UINT32 *w, UINT32 *h, UINT32 *dh)
-{
-    UINT32 i;
-    dim_acquire();
-    for (i = 0; i < MAX_MFT_DIMS; i++)
-    {
-        if (mft_dims[i].key == mft && mft_dims[i].w && mft_dims[i].h)
-        {
-            *w = mft_dims[i].w;
-            *h = mft_dims[i].h;
-            *dh = mft_dims[i].disp_h ? mft_dims[i].disp_h : mft_dims[i].h;
-            dim_release();
-            return;
-        }
-    }
-    *w = frame_w;
-    *h = frame_h;
-    *dh = display_h ? display_h : frame_h;
-    dim_release();
-}
-
-static void set_buf_dims(void *buf, UINT32 w, UINT32 h, UINT32 dh)
-{
-    UINT32 i;
-    if (!buf || !w || !h) return;
-    dim_acquire();
-    for (i = 0; i < MAX_BUF_DIMS; i++)
-    {
-        if (buf_dims[i].key == buf)
-        {
-            buf_dims[i].w = w;
-            buf_dims[i].h = h;
-            buf_dims[i].disp_h = dh ? dh : h;
-            dim_release();
-            return;
-        }
-    }
-    i = buf_dims_next++ % MAX_BUF_DIMS;
-    buf_dims[i].key = buf;
-    buf_dims[i].w = w;
-    buf_dims[i].h = h;
-    buf_dims[i].disp_h = dh ? dh : h;
-    dim_release();
-}
-
-static void get_buf_dims(void *buf, UINT32 *w, UINT32 *h, UINT32 *dh)
-{
-    UINT32 i;
-    dim_acquire();
-    for (i = 0; i < MAX_BUF_DIMS; i++)
-    {
-        if (buf_dims[i].key == buf && buf_dims[i].w && buf_dims[i].h)
-        {
-            *w = buf_dims[i].w;
-            *h = buf_dims[i].h;
-            *dh = buf_dims[i].disp_h ? buf_dims[i].disp_h : buf_dims[i].h;
-            dim_release();
-            return;
-        }
-    }
-    *w = frame_w;
-    *h = frame_h;
-    *dh = display_h ? display_h : frame_h;
-    dim_release();
-}
 /* The swap is off.
  *
  * Removing Electra's buffer from its own sample crashed the game outright:
@@ -430,7 +317,7 @@ static HRESULT sample_remove_all(void *sample)
  * allocates anyway. It keeps its sample either way, and it is the buffer inside
  * that it rejects -- so the buffer is what gets replaced, and the sample object
  * it tracks stays exactly the one it made. */
-static BOOL give_sample_a_2d_buffer(void *sample)
+static BOOL give_sample_a_2d_buffer(void *sample, UINT32 frame_w, UINT32 frame_h)
 {
     void *buffer = NULL;
     load_mfplat();
@@ -816,7 +703,7 @@ static ULONG WINAPI td_Release(void *self)
  * Measured on the caller's own pointer, inside the lock Electra asked for.
  * Taking a lock of our own here to look at somebody else's buffer is how this
  * file once unlocked a buffer mid-handover. */
-static void chroma_layout(const BYTE *base, DWORD len)
+static void chroma_layout(const BYTE *base, DWORD len, UINT32 frame_w, UINT32 frame_h)
 {
     SIZE_T luma = (SIZE_T)frame_w * frame_h;
     const BYTE *c = base + luma;
@@ -891,10 +778,10 @@ static HRESULT WINAPI td_Lock2D(void *self, BYTE **scanline0, LONG *pitch)
     if (FAILED(hr)) return hr;
     td->locked = data;
     if (scanline0) *scanline0 = data;
-    if (pitch) *pitch = (LONG)(td->w ? td->w : frame_w);
+    if (pitch) *pitch = (LONG)td->w;
     {
         static LONG looked;
-        if (InterlockedIncrement(&looked) <= 3) chroma_layout(data, max ? max : cur);
+        if (InterlockedIncrement(&looked) <= 3) chroma_layout(data, max ? max : cur, td->w, td->h);
     }
 
     /* Paint it magenta, if asked.
@@ -908,9 +795,9 @@ static HRESULT WINAPI td_Lock2D(void *self, BYTE **scanline0, LONG *pitch)
      * magenta means we have been reading the wrong buffer all along.
      *
      * NV12: luma 105, chroma alternating U=212, V=234. */
-    if (opt_magenta && data && frame_w && frame_h)
+    if (opt_magenta && data && td->w && td->h)
     {
-        SIZE_T luma = (SIZE_T)frame_w * frame_h;
+        SIZE_T luma = (SIZE_T)td->w * td->h;
         SIZE_T have = max ? max : cur, i;
         if (have >= luma + luma / 2)
         {
@@ -922,7 +809,7 @@ static HRESULT WINAPI td_Lock2D(void *self, BYTE **scanline0, LONG *pitch)
             }
             { static LONG said; if (InterlockedIncrement(&said) == 1)
                 logf_("  painted %ux%u magenta over whatever was there",
-                      frame_w, frame_h); }
+                      td->w, td->h); }
         }
     }
     return S_OK;
@@ -944,7 +831,7 @@ static HRESULT WINAPI td_GetScanline0AndPitch(void *self, BYTE **scanline0, LONG
     struct two_d *td = (struct two_d *)self;
     if (!td->locked) return 0xC00D36B2L;  /* MF_E_INVALIDREQUEST */
     if (scanline0) *scanline0 = td->locked;
-    if (pitch) *pitch = (LONG)(td->w ? td->w : frame_w);
+    if (pitch) *pitch = (LONG)td->w;
     return S_OK;
 }
 
@@ -960,9 +847,9 @@ static HRESULT WINAPI td_GetContiguousLength(void *self, DWORD *len)
 {
     { static LONG once; if (InterlockedIncrement(&once) == 1) logf_("    Electra called td_GetContiguousLength"); }
     struct two_d *td = (struct two_d *)self;
-    UINT32 w = td->w ? td->w : frame_w;
-    UINT32 h = td->disp_h ? td->disp_h : (td->h ? td->h : (display_h ? display_h : frame_h));
-    DWORD want = w * h * 3 / 2;
+    UINT32 w = td->w;
+    UINT32 h = td->disp_h;
+    DWORD want = (DWORD)((SIZE_T)w * h * 3 / 2);
     DWORD maxlen = 0;
     HRESULT (WINAPI *get_max)(void *, DWORD *) =
         (HRESULT (WINAPI *)(void *, DWORD *))(*(void ***)td->inner)[7];
@@ -983,6 +870,8 @@ static HRESULT WINAPI td_ContiguousCopyTo(void *self, BYTE *dest, DWORD size)
         (HRESULT (WINAPI *)(void *, DWORD *))(*(void ***)td->inner)[7];
     HRESULT hr = td_Lock2D(self, &src, &pitch);
     if (FAILED(hr)) return hr;
+    DWORD visible = (DWORD)((SIZE_T)td->w * td->disp_h * 3 / 2);
+    if (size > visible) size = visible;
     if (SUCCEEDED(get_max(td->inner, &maxlen)) && maxlen > 0 && size > maxlen)
         size = maxlen;
     CopyMemory(dest, src, size);
@@ -1001,6 +890,8 @@ static HRESULT WINAPI td_ContiguousCopyFrom(void *self, const BYTE *src, DWORD s
         (HRESULT (WINAPI *)(void *, DWORD *))(*(void ***)td->inner)[7];
     HRESULT hr = td_Lock2D(self, &dst, &pitch);
     if (FAILED(hr)) return hr;
+    DWORD visible = (DWORD)((SIZE_T)td->w * td->disp_h * 3 / 2);
+    if (size > visible) size = visible;
     if (SUCCEEDED(get_max(td->inner, &maxlen)) && maxlen > 0 && size > maxlen)
         size = maxlen;
     CopyMemory(dst, src, size);
@@ -1027,7 +918,7 @@ static HRESULT WINAPI td_Lock2DSize(void *self, DWORD flags, BYTE **scanline0,
         HRESULT (WINAPI *get_max)(void *, DWORD *) =
             (HRESULT (WINAPI *)(void *, DWORD *))(*(void ***)td->inner)[7];
         get_max(td->inner, &max);
-        *length = max ? max : frame_w * frame_h * 3 / 2;
+        *length = max ? max : (DWORD)((SIZE_T)td->w * td->h * 3 / 2);
     }
     return S_OK;
 }
@@ -1041,6 +932,16 @@ static HRESULT WINAPI td_Copy2DTo(void *self, void *dest)
     LONG spitch = 0, dpitch = 0;
     HRESULT hr, (WINAPI *dlock)(void *, BYTE **, LONG *), (WINAPI *dunlock)(void *);
     if (!dest) return E_POINTER;
+    /* IMF2DBuffer::GetContiguousLength is slot 7. Do not copy a taller
+     * source into a smaller destination, even if both pitches are valid. */
+    HRESULT (WINAPI *dest_length)(void *, DWORD *) =
+        (HRESULT (WINAPI *)(void *, DWORD *))(*(void ***)dest)[7];
+    DWORD available = 0, required = 0;
+    hr = dest_length(dest, &available);
+    if (FAILED(hr)) return hr;
+    hr = td_GetContiguousLength(self, &required);
+    if (FAILED(hr)) return hr;
+    if (available != required) return E_INVALIDARG;
     dlock   = (HRESULT (WINAPI *)(void *, BYTE **, LONG *))(*(void ***)dest)[3];
     dunlock = (HRESULT (WINAPI *)(void *))(*(void ***)dest)[4];
     hr = td_Lock2D(self, &src, &spitch);
@@ -1049,7 +950,7 @@ static HRESULT WINAPI td_Copy2DTo(void *self, void *dest)
     if (SUCCEEDED(hr))
     {
         struct two_d *td = (struct two_d *)self;
-        UINT32 h = td->disp_h ? td->disp_h : (td->h ? td->h : (display_h ? display_h : frame_h));
+        UINT32 h = td->disp_h;
         UINT rows = h * 3 / 2;
         DWORD maxlen = 0;
         HRESULT (WINAPI *get_max)(void *, DWORD *) =
@@ -1060,9 +961,15 @@ static HRESULT WINAPI td_Copy2DTo(void *self, void *dest)
             if (rows > max_rows) rows = max_rows;
         }
         UINT row;
-        LONG copy = spitch < dpitch ? spitch : dpitch;
+        if (dpitch < spitch)
+        {
+            dunlock(dest);
+            td_Unlock2D(self);
+            return E_INVALIDARG;
+        }
+        LONG copy = spitch;
         for (row = 0; row < rows; row++)
-            CopyMemory(dst + (LONG)row * dpitch, src + (LONG)row * spitch, (SIZE_T)copy);
+            CopyMemory(dst + (SIZE_T)row * dpitch, src + (SIZE_T)row * spitch, (SIZE_T)copy);
         dunlock(dest);
     }
     td_Unlock2D(self);
@@ -1123,72 +1030,27 @@ static HRESULT WINAPI my_buffer_QueryInterface(void *self, const GUID *iid, void
         HRESULT hr = real_buffer_QI(self, iid, out);
         if (SUCCEEDED(hr)) return hr;          /* already 2D: leave it alone */
         {
-            struct two_d *td = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, sizeof(*td));
             static LONG said;
+            struct frame_dims dims = read_dims(buf_dims, MAX_BUF_DIMS, self);
+            DWORD capacity = 0;
+            HRESULT (WINAPI *get_capacity)(void *, DWORD *) =
+                (HRESULT (WINAPI *)(void *, DWORD *))(*(void ***)self)[7];
+            if (!dims.w || FAILED(get_capacity(self, &capacity)) || !fit_frame(&dims, capacity))
+                return hr; /* Keep the native QI failure for unknown or incompatible buffers. */
+            struct two_d *td = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, sizeof(*td));
             if (!td) return E_OUTOFMEMORY;
             td->vtbl = two_d_vtbl;
             td->refs = 1;
             td->inner = self;
-            get_buf_dims(self, &td->w, &td->h, &td->disp_h);
-            {
-                DWORD maxlen = 0;
-                HRESULT (WINAPI *get_max)(void *, DWORD *) =
-                    (HRESULT (WINAPI *)(void *, DWORD *))(*(void ***)self)[7];
-                if (SUCCEEDED(get_max(self, &maxlen)) && maxlen > 0 && td->w && td->h)
-                {
-                    if ((SIZE_T)td->w * td->h * 3 / 2 > maxlen)
-                    {
-                        /* Buffer was allocated for a smaller resolution than the current global fallback. */
-                        if (td->w > 1920 && maxlen >= (DWORD)(1920u * 1080u * 3u / 2u))
-                        {
-                            td->w = 1920;
-                            td->h = (maxlen >= (DWORD)(1920u * 1088u * 3u / 2u)) ? 1088 : 1080;
-                            td->disp_h = 1080;
-                        }
-                        else if (td->w > 0)
-                        {
-                            UINT32 safe_h = (UINT32)((maxlen * 2u) / (td->w * 3u));
-                            td->h = safe_h;
-                            if (td->disp_h > safe_h) td->disp_h = safe_h;
-                        }
-                    }
-                }
-            }
+            td->w = dims.w;
+            td->h = dims.h;
+            td->disp_h = dims.disp_h;
             ((ULONG (WINAPI *)(void *))(*(void ***)self)[1])(self);   /* AddRef inner */
             *out = td;
             if (InterlockedIncrement(&said) == 1)
             {
-                /* How big is the buffer REALLY?
-                 *
-                 * GetOutputStreamInfo said the caller allocates, so this memory
-                 * is Electra's and sized to Electra's idea of the frame. The
-                 * decoder negotiated 1920x1088 -- H.264 rounds height up to a
-                 * multiple of 16 -- while the video is 1080. If Electra
-                 * allocated for 1080 and the decoder fills 1088 rows, it writes
-                 * eight rows past the end, which is a crash rather than a bad
-                 * picture. IMFMediaBuffer::GetMaxLength is slot 4. */
-                /* IMFMediaBuffer: Lock 3, Unlock 4, GetCurrentLength 5,
-                 * SetCurrentLength 6, GetMaxLength 7. An earlier version of
-                 * this read slot 4 as GetMaxLength, which is Unlock -- so it
-                 * reported zero and, far worse, unlocked somebody else's buffer
-                 * in the middle of the handover. Measuring must not disturb. */
-                DWORD maxlen = 0, curlen = 0;
-                HRESULT (WINAPI *get_cur)(void *, DWORD *) =
-                    (HRESULT (WINAPI *)(void *, DWORD *))(*(void ***)self)[5];
-                HRESULT (WINAPI *get_max)(void *, DWORD *) =
-                    (HRESULT (WINAPI *)(void *, DWORD *))(*(void ***)self)[7];
-                get_cur(self, &curlen); get_max(self, &maxlen);
-                logf_("gave Electra an IMF2DBuffer over its own buffer "
-                      "(%ux%u, pitch %u) -- nothing taken away this time",
-                      frame_w, frame_h, frame_w);
-                logf_("  its buffer holds %lu bytes (current %lu); NV12 at "
-                      "%ux%u needs %lu, at %ux%u needs %lu  << %s",
-                      (unsigned long)maxlen, (unsigned long)curlen,
-                      frame_w, frame_h, (unsigned long)(frame_w * frame_h * 3 / 2),
-                      frame_w, 1080u, (unsigned long)(frame_w * 1080u * 3 / 2),
-                      (maxlen && maxlen < frame_w * frame_h * 3 / 2)
-                        ? "TOO SMALL for the height the decoder negotiated"
-                        : "big enough");
+                logf_("wrapped NV12 buffer %ux%u, visible height %u, capacity %lu",
+                      td->w, td->h, td->disp_h, (unsigned long)capacity);
             }
             return S_OK;
         }
@@ -1588,12 +1450,15 @@ static HRESULT WINAPI my_ProcessOutput(void *self, DWORD flags, DWORD count,
     void *ours = NULL, *buffer = NULL;
     HRESULT hr;
 
+    struct frame_dims dims = read_dims(mft_dims, MAX_MFT_DIMS, self);
+    UINT32 frame_w = dims.w, frame_h = dims.h;
+
     /* The caller believed us and passed nothing, so build the frame it would
      * have built -- on a 2D buffer, which is the whole point. */
     if (provide_samples && out && count >= 1 && out[0].pSample)
     {
         static LONG told, failed;
-        if (give_sample_a_2d_buffer(out[0].pSample))
+        if (give_sample_a_2d_buffer(out[0].pSample, frame_w, frame_h))
         {
             if (InterlockedIncrement(&told) == 1)
                 logf_("the caller allocates anyway, so its flat buffer is swapped "
@@ -1637,9 +1502,7 @@ static HRESULT WINAPI my_ProcessOutput(void *self, DWORD flags, DWORD count,
             (HRESULT (WINAPI *)(void *, DWORD, void **))(*(void ***)out[0].pSample)[40];
         if (SUCCEEDED(by_index(out[0].pSample, 0, &buffer)) && buffer)
         {
-            UINT32 bw = 0, bh = 0, bdh = 0;
-            get_mft_dims(self, &bw, &bh, &bdh);
-            set_buf_dims(buffer, bw, bh, bdh);
+            set_buf_dims(buffer, dims);
             if (!real_buffer_QI)
             {
                 static void *saved;
@@ -1793,12 +1656,17 @@ static void capture_frame_size(void *mft, void *type)
         set_mft_dims(mft, w, h);
         logf_("  frame size %ux%u", w, h);
     }
+    else set_mft_dims(mft, 0, 0);
 }
 
 static HRESULT WINAPI my_SetOutputType(void *self, DWORD stream, void *type, DWORD flags)
 {
     HRESULT hr = real_SetOutputType(self, stream, type, flags);
-    if (SUCCEEDED(hr)) capture_frame_size(self, type);
+    if (SUCCEEDED(hr) && !(flags & 1u)) /* MFT_SET_TYPE_TEST_ONLY */
+    {
+        if (type) capture_frame_size(self, type);
+        else set_mft_dims(self, 0, 0);
+    }
     logf_("SetOutputType(flags=0x%lx) -> 0x%08lx%s", flags, hr,
           FAILED(hr) ? "   << no agreed output format means no picture, ever" : "");
     return hr;
