@@ -1,20 +1,24 @@
-# Видеофикс для PUKEY GODDESS SHOT TRICK в CrossOver
+# Видеофикс для PUKEY GODDESS SHOT TRICK в Pixel Port / CrossOver
 
-[Скачать установщик (ZIP)](https://github.com/Litehubs/pukey-crossover-video-fix/releases/download/v0.3.0/PUKEY-CrossOver-video-fix-v0.3.0.zip) · [English instructions](README.md)
+> Форк [Litehubs/pukey-crossover-video-fix](https://github.com/Litehubs/pukey-crossover-video-fix), в котором установщик поддерживает **Pixel Port**. Сам фикс целиком создан авторами оригинального проекта.
+
+[Скачать этот форк (ZIP)](https://github.com/K-Arellano/pukey-crossover-video-fix/archive/refs/heads/main.zip) · [Релизы оригинала](https://github.com/Litehubs/pukey-crossover-video-fix/releases) · [English instructions](README.md)
 
 **Предварительная версия v0.3.0** включает исправление beiwater для смены разрешения и проверку размеров кадров. Новую сборку ещё нужно проверить в игре. Для обновления с v0.2.0 закройте игру и запустите новый установщик. Для удаления используйте новый деинсталлятор.
 
-Фикс для Mac с Apple Silicon, на которых Фамм исчезает, а игра зависает после первого бокала. Установите игру в **Steam внутри CrossOver**, затем скачайте и распакуйте ZIP по ссылке выше.
+Фикс для Mac с Apple Silicon, на которых Фамм исчезает, а игра зависает после первого бокала. Установите игру через **Pixel Port** (его Windows Steam, префикс `free-steam`) или в **Steam внутри CrossOver**, затем скачайте и распакуйте ZIP по ссылке выше. Установщик сначала ищет игру в Pixel Port, затем в CrossOver.
 
 ## Быстрая установка
 
 1. Скачайте и распакуйте ZIP по ссылке выше.
 2. Закройте игру и дважды нажмите **`Install Fix.command`** в распакованной папке. Для установщика нужен Python 3.
-3. Запустите игру через Steam внутри CrossOver.
+3. Запустите игру через Steam в Pixel Port (или в CrossOver).
 
 Чтобы запустить установщик в Терминале, откройте там распакованную папку и выполните `bash "Install Fix.command"`.
 
 ## Ручная установка
+
+Эти шаги описаны для CrossOver. В Pixel Port нет окна Wine Configuration, поэтому для него используйте установщик из раздела выше.
 
 1. **Откройте папку игры.** Закройте игру. В Steam нажмите на неё правой кнопкой и выберите **Свойства → Установленные файлы → Обзор**. Откройте `PUKEY_GODDESS_SHOT_TRICK/Binaries/Win64`. В этой папке будет `PUKEY_GODDESS_SHOT_TRICK-Win64-Shipping.exe`.
 2. **Скопируйте два файла рядом с этим EXE.** Если `version.dll` или `version_real.dll` уже есть в папке, остановитесь и сохраните существующие файлы.
@@ -29,7 +33,7 @@
 ## Если нужна помощь
 
 - **Как найти игру в Finder.** При стандартной установке снова откройте диск C: бутылки и зайдите в `Program Files (x86)/Steam/steamapps/common`. Если библиотека Steam на внешнем диске, откройте её папку `steamapps/common` в Finder.
-- **Проверка предыдущей версии.** Игра прошла момент с первым бокалом на M4, **CrossOver Preview 20261015 (27.0.0.41073)**, **D3DMetal**, сборка игры **27229662** (Steam App ID **4150720**). Если игра по-прежнему зависает, укажите модель Mac и версию CrossOver. Журнал `ue5-media-fix.log` на диске C: бутылки поможет разобраться с воспроизведением видео.
+- **Проверка предыдущей версии.** Игра прошла момент с первым бокалом на M4, **CrossOver Preview 20261015 (27.0.0.41073)**, **D3DMetal**, сборка игры **27229662** (Steam App ID **4150720**). В Pixel Port 0.5.2 (Wine 10) версия v0.2.0 тоже проверена: видео воспроизводится на M4 Pro со сборкой игры **27263398**; v0.3.0 в Pixel Port ещё не проверялась. Если игра по-прежнему зависает, укажите модель Mac и версию Pixel Port или CrossOver. Журнал `ue5-media-fix.log` на диске C: бутылки (в Pixel Port: `~/Library/Application Support/PixelPort/GameData/prefixes/free-steam/drive_c`) поможет разобраться с воспроизведением видео.
 
 ## Откат
 

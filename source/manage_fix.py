@@ -1,14 +1,15 @@
 #!/usr/bin/env python3
 """Beginner-friendly installer, status checker, and uninstaller for the
-PUKEY GODDESS SHOT TRICK CrossOver video fix.
+PUKEY GODDESS SHOT TRICK video fix for PixelPort (or CrossOver).
 
 Automates all manual steps from the README:
 1. Verifies (or downloads) the patched version.dll against SHA256SUMS.
-2. Finds PUKEY_GODDESS_SHOT_TRICK-Win64-Shipping.exe in CrossOver bottles.
+2. Finds PUKEY_GODDESS_SHOT_TRICK-Win64-Shipping.exe in PixelPort prefixes
+   (or CrossOver bottles).
 3. Checks system32/version.dll export compatibility using source/pe.py.
 4. Safeguards existing mods and backs up any prior Wine override.
 5. Copies version.dll + version_real.dll and configures the per-EXE
-   native,builtin Wine override via CrossOver's wine CLI.
+   native,builtin Wine override via that prefix's own wine.
 """
 
 from __future__ import annotations
@@ -46,6 +47,32 @@ RELEASE_ZIP_URL = (
 REG_KEY = rf"HKCU\Software\Wine\AppDefaults\{GAME_EXE_NAME}\DllOverrides"
 FIX_VERSION_OVERRIDE = "native,builtin"
 LOG_REL_PATH = Path("drive_c/ue5-media-fix.log")
+
+
+def pixelport_data_dir() -> Path:
+    """PixelPort's GameData folder (its gamesDirectory setting, or the default)."""
+    try:
+        res = subprocess.run(
+            ["defaults", "read", "com.pixelport.app", "gamesDirectory"],
+            capture_output=True, text=True, check=False,
+        )
+        if res.returncode == 0 and res.stdout.strip():
+            return Path(res.stdout.strip()).expanduser()
+    except OSError:
+        pass
+    return Path.home() / "Library/Application Support/PixelPort/GameData"
+
+
+PIXELPORT_DATA = pixelport_data_dir()
+PIXELPORT_WINE = PIXELPORT_DATA / "runtimes/mgp-wine/bin/wine"
+
+
+def is_pixelport_prefix(bottle_dir: Path) -> bool:
+    try:
+        bottle_dir.resolve().relative_to((PIXELPORT_DATA / "prefixes").resolve())
+        return True
+    except ValueError:
+        return False
 
 sys.path.insert(0, str(SOURCE_DIR))
 import pe  # noqa: E402
@@ -143,7 +170,15 @@ def ensure_patch_dll() -> str:
 
 
 def find_crossover_wine() -> Path:
-    """Locate CrossOver's wine CLI binary."""
+    """Locate a wine CLI: PixelPort's own runtime first, then CrossOver's.
+
+    run_wine_reg still picks PixelPort's wine for a PixelPort prefix, so this
+    only matters for a CrossOver bottle."""
+    if PIXELPORT_WINE.is_file() and os.access(PIXELPORT_WINE, os.X_OK):
+        crossover_installed = glob.glob("/Applications/CrossOver*.app") or glob.glob(
+            str(Path.home() / "Applications/CrossOver*.app"))
+        if not crossover_installed:
+            return PIXELPORT_WINE
     candidates: list[str] = []
     for pattern in (
         "/Applications/CrossOver*.app",
@@ -175,14 +210,14 @@ def find_crossover_wine() -> Path:
         pass
 
     raise FixError(
-        "CrossOver was not found in /Applications or ~/Applications.\n"
-        "   Make sure CrossOver is installed before running this fix."
+        "Neither PixelPort nor CrossOver was found.\n"
+        "   Install the game with Pixel Port (or CrossOver), launch it once, then run this again."
     )
 
 
 def discover_bottle_roots() -> list[Path]:
-    """Find directories that store CrossOver bottles."""
-    roots: list[Path] = []
+    """Find directories that store PixelPort prefixes and CrossOver bottles."""
+    roots: list[Path] = [PIXELPORT_DATA / "prefixes"]
     env_path = os.environ.get("CX_BOTTLE_PATH", "")
     for item in env_path.split(":"):
         if item.strip():
@@ -310,7 +345,7 @@ def parse_user_path(raw: str) -> Path:
 
 def prompt_manual_target() -> GameTarget:
     """Interactive fallback if auto-detection cannot find the game."""
-    print("\nCould not find PUKEY GODDESS SHOT TRICK automatically in your CrossOver bottles.")
+    print("\nCould not find PUKEY GODDESS SHOT TRICK automatically in your PixelPort prefixes or CrossOver bottles.")
     print("Tip: In Windows Steam, right-click the game -> Manage -> Browse local files.")
 
     while True:
@@ -342,11 +377,11 @@ def prompt_manual_target() -> GameTarget:
 
     bottles = list_bottles()
     if not bottles:
-        raise FixError("No CrossOver bottles were found.")
+        raise FixError("No PixelPort prefixes or CrossOver bottles were found.")
     if len(bottles) == 1:
         chosen = bottles[0]
     else:
-        print("\nWhich CrossOver bottle do you use to run this game?")
+        print("\nWhich PixelPort prefix / CrossOver bottle do you use to run this game?")
         for idx, b in enumerate(bottles, 1):
             print(f"  {idx}. {b.name}")
         while True:
@@ -364,7 +399,7 @@ def choose_target(targets: list[GameTarget], non_interactive: bool) -> GameTarge
     if not targets:
         if non_interactive:
             raise FixError(
-                f"Could not find {GAME_EXE_NAME} in any CrossOver bottle."
+                f"Could not find {GAME_EXE_NAME} in any PixelPort prefix or CrossOver bottle."
             )
         return prompt_manual_target()
     if non_interactive:
@@ -372,7 +407,7 @@ def choose_target(targets: list[GameTarget], non_interactive: bool) -> GameTarge
         raise FixError(
             f"Found the game in multiple bottles ({names}). Pass --bottle <name>."
         )
-    print("\nFound the game in multiple CrossOver bottles:")
+    print("\nFound the game in multiple prefixes/bottles:")
     for idx, t in enumerate(targets, 1):
         print(f"  {idx}. {t.bottle_name} ({t.win64_dir})")
     while True:
@@ -398,9 +433,16 @@ def ensure_game_not_running() -> None:
 
 def run_wine_reg(wine_bin: Path, bottle_dir: Path, reg_args: list[str]) -> subprocess.CompletedProcess[str]:
     env = os.environ.copy()
-    env["CX_BOTTLE_PATH"] = str(bottle_dir.parent)
+    if is_pixelport_prefix(bottle_dir):
+        # Plain Wine: the prefix is chosen by WINEPREFIX, not by --bottle.
+        env["WINEPREFIX"] = str(bottle_dir)
+        env["WINEDEBUG"] = "-all"
+        cmd = [str(PIXELPORT_WINE), "reg", *reg_args]
+    else:
+        env["CX_BOTTLE_PATH"] = str(bottle_dir.parent)
+        cmd = [str(wine_bin), "--bottle", bottle_dir.name, "reg", *reg_args]
     return subprocess.run(
-        [str(wine_bin), "--bottle", bottle_dir.name, "reg", *reg_args],
+        cmd,
         env=env,
         capture_output=True,
         text=True,
@@ -427,7 +469,7 @@ def set_version_override(wine_bin: Path, bottle_dir: Path, value: str) -> None:
     )
     if res.returncode != 0:
         raise FixError(
-            "Failed to configure Wine DLL override via CrossOver.\n"
+            "Failed to configure Wine DLL override via Wine.\n"
             f"   Details: {(res.stderr or res.stdout).strip()}"
         )
 
@@ -438,7 +480,7 @@ def delete_version_override(wine_bin: Path, bottle_dir: Path) -> bool:
     res = run_wine_reg(wine_bin, bottle_dir, ["delete", REG_KEY, "/v", "version", "/f"])
     if res.returncode != 0:
         raise FixError(
-            "Failed to remove Wine DLL override via CrossOver.\n"
+            "Failed to remove Wine DLL override via Wine.\n"
             f"   Details: {(res.stderr or res.stdout).strip()}"
         )
     return True
@@ -463,7 +505,7 @@ def verify_exports_compatible(patch_dll: Path, system32_dll: Path) -> int:
 def inspect_fix_log(bottle_dir: Path) -> None:
     log_path = bottle_dir / LOG_REL_PATH
     if not log_path.is_file():
-        print("   Video log: Not created yet (launch the game once in CrossOver to generate it).")
+        print("   Video log: Not created yet (launch the game once to generate it).")
         return
     lines = log_path.read_text(encoding="utf-8", errors="replace").splitlines()
     pixel_lines = [ln for ln in lines if "there are pixels in it" in ln]
@@ -505,7 +547,7 @@ def cmd_install(args: argparse.Namespace) -> None:
     print("\n1. Checking patch file (version.dll)...")
     patch_sha = ensure_patch_dll()
 
-    print("\n2. Finding your game in CrossOver...")
+    print("\n2. Finding your game in PixelPort / CrossOver...")
     wine_bin = find_crossover_wine()
     targets = find_game_targets(args.bottle)
     target = choose_target(targets, args.yes)
@@ -604,7 +646,7 @@ def cmd_install(args: argparse.Namespace) -> None:
     print_banner("DONE! Fix Installed Successfully")
     print(
         "\nNext steps:\n"
-        "  1. Open CrossOver and launch PUKEY GODDESS SHOT TRICK from Windows Steam.\n"
+        "  1. Open Pixel Port (or CrossOver) and launch PUKEY GODDESS SHOT TRICK from Steam.\n"
         "  2. Check that Femme Soule appears and the game continues after the first drink.\n"
         "  3. To undo anytime, double-click 'Uninstall Fix.command'.\n"
     )
@@ -617,7 +659,7 @@ def cmd_uninstall(args: argparse.Namespace) -> None:
     wine_bin = find_crossover_wine()
     targets = find_game_targets(args.bottle)
     if not targets:
-        raise FixError("Could not find the game in your CrossOver bottles.")
+        raise FixError("Could not find the game in your PixelPort prefixes or CrossOver bottles.")
     target = choose_target(targets, args.yes)
 
     print(f"\nBottle:      {target.bottle_name}")
@@ -671,7 +713,7 @@ def cmd_status(args: argparse.Namespace) -> None:
     wine_bin = find_crossover_wine()
     targets = find_game_targets(args.bottle)
     if not targets:
-        raise FixError("Could not find the game in any CrossOver bottle.")
+        raise FixError("Could not find the game in any PixelPort prefix or CrossOver bottle.")
 
     patch_sha = expected_patch_sha256()
     for target in targets:
@@ -690,9 +732,9 @@ def cmd_status(args: argparse.Namespace) -> None:
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description=f"{GAME_NAME} CrossOver fix manager")
+    parser = argparse.ArgumentParser(description=f"{GAME_NAME} PixelPort/CrossOver fix manager")
     parser.add_argument("action", choices=["install", "uninstall", "status"])
-    parser.add_argument("--bottle", help="CrossOver bottle name")
+    parser.add_argument("--bottle", help="PixelPort prefix or CrossOver bottle name (e.g. free-steam)")
     parser.add_argument("--yes", action="store_true", help="Non-interactive mode")
     parser.add_argument("--pause", action="store_true", help="Wait for Return before exiting")
     args = parser.parse_args()

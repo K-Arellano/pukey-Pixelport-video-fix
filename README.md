@@ -1,18 +1,22 @@
-# PUKEY GODDESS SHOT TRICK — CrossOver Video Fix
+# PUKEY GODDESS SHOT TRICK — PixelPort / CrossOver Video Fix
 
-Fixes missing videos (Femme Soule disappearing and the game stopping after the first drink) in **PUKEY GODDESS SHOT TRICK** on Mac via CrossOver.
+> Fork of [Litehubs/pukey-crossover-video-fix](https://github.com/Litehubs/pukey-crossover-video-fix) that adds **Pixel Port** support to the installer. All credit for the fix itself goes to the original project.
 
-[Download the installer ZIP](https://github.com/Litehubs/pukey-crossover-video-fix/releases/download/v0.3.0/PUKEY-CrossOver-video-fix-v0.3.0.zip) · [Инструкция на русском](README.ru.md)
+Fixes missing videos (Femme Soule disappearing and the game stopping after the first drink) in **PUKEY GODDESS SHOT TRICK** on Mac via Pixel Port (or CrossOver).
+
+[Download this fork as a ZIP](https://github.com/K-Arellano/pukey-crossover-video-fix/archive/refs/heads/main.zip) · [Original releases](https://github.com/Litehubs/pukey-crossover-video-fix/releases) · [Инструкция на русском](README.ru.md)
 
 **v0.3.0 pre-release** includes beiwater’s fix for resolution changes and adds checks for missing frame dimensions. In-game verification of this build is pending. To upgrade from v0.2.0, close the game and run the new installer once. Use the new uninstaller for rollback.
 
-You need the game installed in Windows Steam inside a CrossOver bottle and Python 3 on your Mac.
+You need the game installed through Pixel Port (its Windows Steam, the `free-steam` prefix) or in Windows Steam inside a CrossOver bottle, and Python 3 on your Mac. The installer checks Pixel Port first, then CrossOver.
+
+In Pixel Port, v0.2.0 of the fix was verified on an M4 Pro (Pixel Port 0.5.2, Wine 10, game build 27263398): the first-drink video plays. v0.3.0 has not been tested in Pixel Port yet.
 
 ## Quick Setup
 
-1. Download and unzip the installer ZIP above.
+1. Download and unzip the ZIP above.
 2. Quit the game and double-click **`Install Fix.command`** in the extracted folder.
-3. Launch the game from Windows Steam in CrossOver.
+3. Launch the game from Steam in Pixel Port (or CrossOver).
 
 To run the installer in Terminal, open the extracted folder in Terminal and run `bash "Install Fix.command"`.
 
