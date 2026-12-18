@@ -38,9 +38,10 @@ GAME_NAME = "PUKEY GODDESS SHOT TRICK"
 GAME_EXE_NAME = "PUKEY_GODDESS_SHOT_TRICK-Win64-Shipping.exe"
 GAME_SUBPATH = Path("PUKEY_GODDESS_SHOT_TRICK/Binaries/Win64") / GAME_EXE_NAME
 TESTED_GAME_SHA256 = "498b3bd52c0a5b8131d474858ada084de1a419ed41862414fde3948dd8784297"
+PREVIOUS_PATCH_SHA256 = "04b23fd0e7404c48c720eb2c3211f7ac4b5568a0f38983d4966f81f839ff555a"
 RELEASE_ZIP_URL = (
     "https://github.com/Litehubs/pukey-crossover-video-fix/"
-    "releases/download/v0.1.0/PUKEY-CrossOver-video-fix.zip"
+    "releases/download/v0.3.0/PUKEY-CrossOver-video-fix-v0.3.0.zip"
 )
 REG_KEY = rf"HKCU\Software\Wine\AppDefaults\{GAME_EXE_NAME}\DllOverrides"
 FIX_VERSION_OVERRIDE = "native,builtin"
@@ -531,12 +532,16 @@ def cmd_install(args: argparse.Namespace) -> None:
     dst_real = target.win64_dir / "version_real.dll"
     existing_backup = read_backup(target)
 
-    if dst_proxy.exists() and sha256_file(dst_proxy) != patch_sha:
+    if dst_proxy.is_symlink() or dst_real.is_symlink():
+        raise FixError("Refusing to overwrite a DLL symlink.")
+    if dst_proxy.exists() and sha256_file(dst_proxy) not in (patch_sha, PREVIOUS_PATCH_SHA256):
         raise FixError(
             f"Found an existing version.dll in {target.win64_dir} that is NOT from this fix.\n"
             "   Stopping so your existing mod is preserved."
         )
-    if dst_real.exists() and sha256_file(dst_real) != sys_sha and existing_backup is None:
+    if dst_real.exists() and sha256_file(dst_real) not in (
+        sys_sha, (existing_backup or {}).get("real_sha256")
+    ):
         raise FixError(
             f"Found an existing version_real.dll in {target.win64_dir} that does not match this bottle.\n"
             "   Stopping so your existing files are preserved."
@@ -583,6 +588,12 @@ def cmd_install(args: argparse.Namespace) -> None:
         print("   - Copied bottle's system32/version.dll -> version_real.dll.")
     else:
         print("   - version_real.dll already up to date.")
+
+    if existing_backup is not None and (
+        existing_backup.get("patch_sha256") != patch_sha or existing_backup.get("real_sha256") != sys_sha
+    ):
+        existing_backup.update(patch_sha256=patch_sha, real_sha256=sys_sha)
+        target.backup_path.write_text(json.dumps(existing_backup, indent=2) + "\n", encoding="utf-8")
 
     if current_override != FIX_VERSION_OVERRIDE:
         set_version_override(wine_bin, target.bottle_dir, FIX_VERSION_OVERRIDE)
