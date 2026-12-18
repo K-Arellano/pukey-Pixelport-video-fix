@@ -1,6 +1,6 @@
 # PUKEY GODDESS SHOT TRICK — PixelPort / CrossOver Video Fix
 
-> Fork of [Litehubs/pukey-crossover-video-fix](https://github.com/Litehubs/pukey-crossover-video-fix) that adds **Pixel Port** support to the installer. All credit for the fix itself goes to the original project.
+> Fork of [Litehubs/pukey-crossover-video-fix](https://github.com/Litehubs/pukey-Pixelport-video-fix) that adds **Pixel Port** support to the installer. All credit for the fix itself goes to the original project.
 
 Fixes missing videos (Femme Soule disappearing and the game stopping after the first drink) in **PUKEY GODDESS SHOT TRICK** on Mac via Pixel Port (or CrossOver).
 
